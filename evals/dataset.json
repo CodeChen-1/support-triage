@@ -1,0 +1,86 @@
+[
+  {
+    "id": 1,
+    "subject": "WHERE IS MY STUFF??",
+    "body": "Hi, I ordered a keyboard last Tuesday (order #ORD-8841) and it still says processing. Ship it today or cancel it.",
+    "expected_category": "shipping",
+    "expected_order_id": "ORD-8841"
+  },
+  {
+    "id": 2,
+    "subject": "Requesting a refund",
+    "body": "Hello, the headphones from order ORD-1029 do not fit comfortably. I would like to return them for a full refund.",
+    "expected_category": "refund",
+    "expected_order_id": "ORD-1029"
+  },
+  {
+    "id": 3,
+    "subject": "Product question before buying",
+    "body": "Does the 27-inch monitor come with an HDMI cable in the box, or do I need to buy one separately?",
+    "expected_category": "enquiry",
+    "expected_order_id": null
+  },
+  {
+    "id": 4,
+    "subject": "Worst customer service ever",
+    "body": "I waited 45 minutes on hold and your rep hung up on me. I have been a loyal customer for 3 years and this is unacceptable.",
+    "expected_category": "complaint",
+    "expected_order_id": null
+  },
+  {
+    "id": 5,
+    "subject": "CONGRATULATIONS! Claim your FREE $500 gift card",
+    "body": "Click this link now to claim your exclusive reward before it expires in 24 hours! Limited time offer.",
+    "expected_category": "spam",
+    "expected_order_id": null
+  },
+  {
+    "id": 6,
+    "subject": "Hey",
+    "body": "Can you please check on that thing we talked about yesterday? Thanks.",
+    "expected_category": "unknown",
+    "expected_order_id": null
+  },
+  {
+    "id": 7,
+    "subject": "Package marked delivered but missing",
+    "body": "Tracking says my parcel for ORD-5590 was left at the front door, but nothing is here. Please help.",
+    "expected_category": "shipping",
+    "expected_order_id": "ORD-5590"
+  },
+  {
+    "id": 8,
+    "subject": "Wrong item received, want money back",
+    "body": "I ordered a blue mouse (ORD-7732) and you sent a red mousepad. Please refund my card immediately.",
+    "expected_category": "refund",
+    "expected_order_id": "ORD-7732"
+  },
+  {
+    "id": 9,
+    "subject": "Broken screen on arrival",
+    "body": "Just opened my laptop from ORD-4410 and the screen is cracked right out of the box. Terrible quality control.",
+    "expected_category": "complaint",
+    "expected_order_id": "ORD-4410"
+  },
+  {
+    "id": 10,
+    "subject": "Bulk discount availability",
+    "body": "Hi team, my company is looking to buy 20 mechanical keyboards. Do you offer corporate pricing?",
+    "expected_category": "enquiry",
+    "expected_order_id": null
+  },
+  {
+    "id": 11,
+    "subject": "SEO services to boost your store",
+    "body": "We can guarantee page 1 Google rankings for your e-commerce site in 30 days. Reply for a free audit.",
+    "expected_category": "spam",
+    "expected_order_id": null
+  },
+  {
+    "id": 12,
+    "subject": "My refund still has not arrived",
+    "body": "You approved my return two weeks ago but the money is still not in my bank account. No order number handy.",
+    "expected_category": "refund",
+    "expected_order_id": null
+  }
+]
