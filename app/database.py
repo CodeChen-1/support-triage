@@ -36,6 +36,21 @@ class Ticket(Base):
         default=lambda: datetime.now(timezone.utc),
     )
 
+class Order(Base):
+    __tablename__ = "orders"
+
+    order_id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    customer_email: Mapped[str] = mapped_column(String(254), nullable=False, index=True)
+    item_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    status: Mapped[str] = mapped_column(String(30), nullable=False)
+    amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    tracking_number: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
 
 def get_db():
     db = SessionLocal()
