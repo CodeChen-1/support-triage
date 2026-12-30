@@ -33,4 +33,6 @@ class TicketResponse(BaseModel):
     sentiment: Sentiment | None = None
     order_id: str | None = None
     summary: str | None = None
+    suggested_reply: str | None = None
+    tools_used: list[str] | None = None
     created_at: datetime

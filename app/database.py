@@ -2,7 +2,7 @@ import os
 from datetime import datetime, timezone
 
 from dotenv import load_dotenv
-from sqlalchemy import DateTime, Integer, String, Text, create_engine
+from sqlalchemy import DateTime, Integer, JSON, String, Text, create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 load_dotenv()
@@ -30,12 +30,14 @@ class Ticket(Base):
     sentiment: Mapped[str | None] = mapped_column(String(10), nullable=True)
     order_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
     summary: Mapped[str | None] = mapped_column(String(250), nullable=True)
+    suggested_reply: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tools_used: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
     )
-
+    
 class Order(Base):
     __tablename__ = "orders"
 

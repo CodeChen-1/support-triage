@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.database import Base, Ticket, engine, get_db
 from app.extractor import extract_ticket
 from app.schemas import TicketIngestRequest, TicketResponse
+from app.agent import investigate_ticket
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,36 @@ def ingest_ticket(payload: TicketIngestRequest, db: Session = Depends(get_db)):
     ticket.order_id = extracted.order_id
     ticket.summary = extracted.summary
     ticket.status = "triaged"
+    db.commit()
+    db.refresh(ticket)
+
+    return ticket
+
+@app.post("/tickets/{ticket_id}/investigate", response_model=TicketResponse)
+async def investigate_saved_ticket(ticket_id: int, db: Session = Depends(get_db)):
+    ticket = db.get(Ticket, ticket_id)
+    if not ticket:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Ticket {ticket_id} not found",
+        )
+
+    try:
+        result = await investigate_ticket(
+            sender=ticket.sender,
+            subject=ticket.subject,
+            body=ticket.body,
+            order_id=ticket.order_id,
+        )
+    except Exception:
+        logger.exception("Agent investigation failed for ticket %s", ticket.id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI investigation failed. Please retry later.",
+        )
+
+    ticket.suggested_reply = result.suggested_reply
+    ticket.tools_used = result.tools_used
     db.commit()
     db.refresh(ticket)
 
