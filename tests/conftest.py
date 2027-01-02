@@ -4,6 +4,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+import app.main as main_module
 from app.database import Base, Order, Ticket, get_db
 from app.main import app
 
@@ -34,7 +35,9 @@ def db_session(test_session_factory):
 
 
 @pytest.fixture()
-def client(test_session_factory):
+def client(test_session_factory, monkeypatch):
+    monkeypatch.setattr(main_module, "init_db", lambda: None)
+
     def override_get_db():
         db = test_session_factory()
         try:

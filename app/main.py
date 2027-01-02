@@ -1,6 +1,7 @@
 import logging
 
 from fastapi import Depends, FastAPI, HTTPException, status
+from contextlib import asynccontextmanager
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -11,9 +12,17 @@ from app.agent import investigate_ticket
 
 logger = logging.getLogger(__name__)
 
-Base.metadata.create_all(bind=engine)
+def init_db() -> None:
+    Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="Support Triage API")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title="AI Support & Operations Triage System", lifespan=lifespan)
 
 
 @app.get("/health")
