@@ -1,161 +1,194 @@
-# AI Support & Operations Triage System — System Design
+# System Design: AI Support & Operations Triage System
 
-## 1. Goal & Roadmap
-- **Goal:** Build a reliable, crash-safe AI support triage backend that ingests raw customer emails, extracts structured metadata, investigates order and policy context via MCP tools, and drafts grounded responses.
-- **Phase Status:**
-  - **Phase 1 (Done):** Crash-safe ingestion (`POST /tickets/ingest`), Pydantic structured extraction (`gemini-3.5-flash-lite`), PostgreSQL persistence, and automated 12-case extraction evals.
-  - **Phase 2 (Done):** `orders` table, idempotent seed script (`scripts/seed_orders.py`), standalone read-only MCP v2 server (`mcp_server/server.py`), and `stdio` handshake verification.
-  - **Phase 3 (Done):** Async MCP triage agent (`app/agent.py`), `POST /tickets/{ticket_id}/investigate`, and edge-case verification (missing `order_id` fallback, spam zero-tool routing, `404` handling).
-  - **Phase 4 (Next — Policy RAG):** `pgvector` embeddings over store policy docs (`policy_chunks`), `search_policies` MCP tool, and automated retrieval evaluation (`evals/run_rag_eval.py`).
-- **Out of Scope (Current):**
-  - User authentication, API keys, or role-based access control.
-  - Frontend UI or admin dashboard.
-  - Automated email sending or write/mutation actions (cancellations, refunds, approval workflows).
-  - Background job queues (e.g., Celery/Redis).
+## 1. Overview & Phase Status
+
+A crash-safe FastAPI service that ingests raw customer support emails, extracts structured triage metadata with Gemini, investigates customer orders and store policies via a read-only Model Context Protocol (MCP v2) server backed by PostgreSQL + `pgvector`, and drafts policy-grounded replies.
+
+### Delivery Status
+- **Phase 1 (Done — Ingestion & Structured Extraction):** Crash-safe email persistence (`pending` -> `triaged` / `failed`), strict Pydantic extraction via Gemini (`app/extractor.py`), and 12-case labeled extraction eval (`evals/run_eval.py`).
+- **Phase 2 (Done — Persistence & Order Data):** PostgreSQL database setup, `orders` table, idempotent order seeding (`scripts/seed_orders.py`), and database-backed `GET /health`.
+- **Phase 3 (Done — MCP Order Tools & Investigation Agent):** Standalone read-only MCP v2 `stdio` server (`mcp_server/server.py`) exposing `get_order_by_id` and `get_customer_orders`, wired into an async multi-turn agent (`app/agent.py`) via `POST /tickets/{ticket_id}/investigate`.
+- **Phase 4 (Done — Policy RAG):** `pgvector` embeddings over store policy docs (`policy_chunks`), `search_policies` MCP tool (`MIN_POLICY_SIMILARITY = 0.65`), and automated retrieval evaluation (`evals/run_rag_eval.py`).
+- **v1.0 QA & Release Hardening (Done):** Offline `pytest` suite (`11/11` passing), FastAPI `lifespan` DB initialization, GitHub Actions CI (`.github/workflows/ci.yml`), `spam` short-circuit on `/investigate`, `GET /tickets`, and clean cold-start verification.
+- **Phase 5 (Planned — v1.1.0 HITL Approvals):** Human-in-the-Loop approval workflow (`pending_actions` table plus `/approve` and `/reject` endpoints) for state-mutating actions such as order cancellations and return authorizations.
+
+---
 
 ## 2. API Contract
 
 ### `GET /health`
-Verifies API availability and PostgreSQL connectivity (`SELECT 1`). Returns `200 OK` or `503 Service Unavailable`.
+Verifies API liveness and PostgreSQL connectivity. Returns `200 OK` when the database responds, or `503 Service Unavailable` if unreachable.
+
+### `GET /tickets`
+Returns all stored tickets ordered newest-first (`created_at DESC, id DESC`) as `list[TicketResponse]` (`200 OK`).
 
 ### `POST /tickets/ingest`
-Accepts a raw email, persists it before calling the LLM, extracts structured metadata, and returns `201 Created`.
-
-**Request Body (`application/json`):**
-- `sender`: string (valid email format, max 254 chars)
-- `subject`: string (`min_length=3`, `max_length=200`)
-- `body`: string (`min_length=10`, `max_length=5000`)
-
-**Response Body (`201 Created`):**
-- `id`: integer
-- `status`: `"pending" | "triaged" | "failed"`
-- `category`: `"enquiry" | "refund" | "shipping" | "complaint" | "spam" | "unknown"`
-- `urgency`: `"low" | "medium" | "high"`
-- `sentiment`: `"positive" | "neutral" | "negative"`
-- `order_id`: string or `null` (verbatim if present, never invented)
-- `summary`: string (1 sentence, max 200 chars)
-- `suggested_reply`: string or `null` (`null` on ingest)
-- `tools_used`: list of strings or `null` (`null` on ingest)
-- `created_at`: ISO-8601 UTC timestamp
+Accepts a raw support email (`sender`, `subject`, `body`):
+1. Validates payload with Pydantic (`422 Unprocessable Entity` on invalid input).
+2. Saves the raw ticket immediately with `status = "pending"`.
+3. Runs structured LLM extraction (`extract_ticket`) for `category`, `urgency`, `sentiment`, `order_id`, and `summary`.
+4. Updates the row to `status = "triaged"` and returns `TicketResponse` (`201 Created`).
+5. On LLM failure, marks the saved row `status = "failed"` and returns `503 Service Unavailable` so no customer email is lost.
 
 ### `POST /tickets/{ticket_id}/investigate`
-Loads a saved ticket, runs the MCP triage agent (`app/agent.py`), persists `suggested_reply` and `tools_used`, and returns the updated `TicketResponse` (`200 OK`, or `404 Not Found` if `ticket_id` does not exist).
+Loads a saved ticket (`404 Not Found` if `ticket_id` does not exist):
+- If `ticket.category == "spam"`, short-circuits before calling Gemini or spawning MCP, persists `suggested_reply = null` and `tools_used = []`, and returns `TicketResponse` (`200 OK`).
+- Otherwise runs the async MCP triage agent (`investigate_ticket`), persists `suggested_reply` and the `tools_used` audit list, and returns the updated `TicketResponse` (`200 OK`, or `503 Service Unavailable` on agent/LLM failure).
 
-## 3. Database Schema (PostgreSQL + `pgvector`)
+### `TicketResponse` Shape
+```json
+{
+  "id": 1,
+  "status": "triaged",
+  "category": "refund",
+  "urgency": "medium",
+  "sentiment": "neutral",
+  "order_id": null,
+  "summary": "Customer wants to return opened wireless headphones.",
+  "suggested_reply": "...",
+  "tools_used": [
+    "get_customer_orders({'email': 'maya.lin@example.com'})",
+    "search_policies({'query': 'return headphones refund return window restocking fee'})"
+  ],
+  "created_at": "2027-01-02T08:39:58Z"
+}
+```
 
-### `tickets` (Implemented)
-| Column | Type | Nullable | Notes |
-| :--- | :--- | :--- | :--- |
-| `id` | `SERIAL PRIMARY KEY` | No | Unique ticket identifier |
-| `status` | `VARCHAR(20)` | No | `pending`, `triaged`, or `failed` |
-| `sender` | `VARCHAR(254)` | No | Raw customer email address |
-| `subject` | `VARCHAR(200)` | No | Raw email subject |
-| `body` | `TEXT` | No | Raw email body (never modified) |
-| `category` | `VARCHAR(20)` | Yes | Populated after LLM extraction |
-| `urgency` | `VARCHAR(10)` | Yes | Populated after LLM extraction |
-| `sentiment` | `VARCHAR(10)` | Yes | Populated after LLM extraction |
-| `order_id` | `VARCHAR(50)` | Yes | Extracted order reference or `NULL` |
-| `summary` | `VARCHAR(250)` | Yes | 1-sentence LLM summary |
-| `suggested_reply` | `TEXT` | Yes | Grounded draft reply from MCP agent |
-| `tools_used` | `JSON` | Yes | Audit trace of MCP tool calls made |
-| `created_at` | `TIMESTAMPTZ` | No | Defaults to `NOW()` |
+---
 
-**Crash-Safe Write Flow (`ingest`):**
-1. Insert raw email into `tickets` with `status = 'pending'` and commit.
-2. Call `extractor.py` and validate output against `TicketExtraction`.
-3. On success, update extracted fields and set `status = 'triaged'`.
-4. On failure, set `status = 'failed'` (raw email preserved for retry) and return `503`.
+## 3. Database Schema (PostgreSQL 16 + `pgvector`)
 
-### `orders` (Implemented)
-| Column | Type | Nullable | Notes |
-| :--- | :--- | :--- | :--- |
-| `order_id` | `VARCHAR(50) PRIMARY KEY` | No | Exact order reference (e.g., `ORD-8841`) |
-| `customer_email` | `VARCHAR(254)` (indexed) | No | Used for fallback lookup when `order_id` is absent |
-| `item_name` | `VARCHAR(200)` | No | Product name |
-| `status` | `VARCHAR(30)` | No | `processing`, `shipped`, `delivered`, etc. |
-| `amount_cents` | `INTEGER` | No | Stored in cents to avoid float rounding errors |
-| `tracking_number` | `VARCHAR(100)` | Yes | Carrier tracking code or `NULL` |
-| `created_at` | `TIMESTAMPTZ` | No | Defaults to `NOW()` |
+### `tickets`
+| Column | Type | Notes |
+| :--- | :--- | :--- |
+| `id` | `Integer` (PK) | Auto-increment ticket ID |
+| `status` | `String` | `pending`, `triaged`, or `failed` |
+| `sender` | `String` | Customer email address |
+| `subject` | `String` | Raw email subject |
+| `body` | `Text` | Raw email body |
+| `category` | `String` (nullable) | Extracted category (e.g., `shipping`, `refund`, `spam`, etc.) |
+| `urgency` | `String` (nullable) | `low`, `medium`, `high` |
+| `sentiment` | `String` (nullable) | `positive`, `neutral`, `negative` |
+| `order_id` | `String` (nullable) | Extracted order reference if mentioned |
+| `summary` | `Text` (nullable) | 1-sentence triage summary |
+| `suggested_reply` | `Text` (nullable) | Grounded draft reply from `/investigate` |
+| `tools_used` | `JSON` (nullable) | Audit log of MCP tool calls (`null` = not investigated, `[]` = short-circuited/no tools) |
+| `created_at` | `DateTime` | UTC timestamp |
 
-### `policy_chunks` (Planned — Phase 4)
-| Column | Type | Nullable | Notes |
-| :--- | :--- | :--- | :--- |
-| `id` | `SERIAL PRIMARY KEY` | No | Unique chunk identifier |
-| `source_file` | `VARCHAR(100)` | No | Policy filename (e.g., `returns.md`) |
-| `section_title` | `VARCHAR(200)` | No | Heading/section name for citations |
-| `content` | `TEXT` | No | Policy chunk text |
-| `embedding` | `VECTOR(768)` | No | Generated via `gemini-embedding-001` (`output_dimensionality=768`) |
-| `created_at` | `TIMESTAMPTZ` | No | Defaults to `NOW()` |
+### `orders`
+| Column | Type | Notes |
+| :--- | :--- | :--- |
+| `order_id` | `String` (PK) | Normalized uppercase ID (e.g., `ORD-8841`) |
+| `customer_email` | `String` | Normalized lowercase email |
+| `item_name` | `String` | Purchased product name |
+| `status` | `String` | e.g., `processing`, `shipped`, `delivered` |
+| `amount_cents` | `Integer` | Price in integer cents to avoid float rounding errors |
+| `tracking_number` | `String` (nullable) | Carrier tracking ID once shipped |
+| `created_at` | `DateTime` | UTC timestamp |
 
-## 4. MCP Server & Agent Architecture
+### `policy_chunks` (Implemented)
+| Column | Type | Notes |
+| :--- | :--- | :--- |
+| `id` | `Integer` (PK) | Auto-increment chunk ID |
+| `source_file` | `String` | Policy filename (e.g., `returns.md`, `cancellations.md`, `shipping.md`) |
+| `section_title` | `String` | Markdown `##` heading title |
+| `content` | `Text` | Section text indexed for RAG |
+| `embedding` | `Vector(768)` | L2-normalized `gemini-embedding-001` vector (`RETRIEVAL_DOCUMENT`) |
 
-### MCP Tools (`mcp_server/server.py`, `mcp` v2 over `stdio`)
-- `get_order_by_id(order_id: str)` *(Implemented)* — Read-only lookup by normalized uppercase `order_id`; returns `{"found": false, ...}` instead of crashing on unknown IDs.
-- `get_customer_orders(email: str)` *(Implemented)* — Read-only list of orders by normalized lowercase email.
-- `search_policies(query: str, top_k: int = 3)` *(Planned — Phase 4)* — Embeds `query` with `task_type="RETRIEVAL_QUERY"`, runs cosine similarity search (`<=>`) against `policy_chunks`, and returns top matching sections with similarity scores.
+---
 
-### Agent Guardrails (`app/agent.py`)
-- Dynamically discovers tools from `mcp_server/server.py` at runtime.
-- Bounded tool loop (`MAX_TOOL_TURNS = 4`) to prevent infinite loops.
-- Routing rules: `order_id` present -> `get_order_by_id`; missing `order_id` on order/refund/shipping tickets -> `get_customer_orders`; refund/cancellation/shipping-policy questions -> `search_policies` (Phase 4); spam/pre-purchase general enquiries -> zero order tools.
-- Offloads synchronous `google-genai` calls via `asyncio.to_thread` so FastAPI's event loop stays non-blocking.
+## 4. MCP Tools & Agent Architecture
+
+### Read-Only MCP Server (`mcp_server/server.py`)
+Runs over `stdio` transport and exposes three read-only tools:
+
+1. **`get_order_by_id(order_id: str)`**
+   - Strips whitespace and uppercases `order_id` before primary-key lookup.
+   - Returns `{"found": true, "order": {...}}` or `{"found": false, ...}`.
+2. **`get_customer_orders(email: str)`**
+   - Strips whitespace and lowercases `email`, returning orders newest-first as `{"customer_email": ..., "count": n, "orders": [...]}`.
+   - Used as a fallback when a customer omits their order ID.
+3. **`search_policies(query: str, top_k: int = 3)` (Implemented)**
+   - Clamps `top_k` to `1..5`, embeds `query` via `gemini-embedding-001` (`RETRIEVAL_QUERY`, 768-dim L2-normalized), and executes PostgreSQL `pgvector` cosine distance search (`<=>`).
+   - Converts `similarity = 1.0 - distance` and filters out any chunk below **`MIN_POLICY_SIMILARITY = 0.65`**.
+   - Returns `{"found": false, "matches": [], "message": "No relevant store policy found."}` when no chunk clears the cutoff.
+
+### Triage Investigation Loop (`app/agent.py`)
+- Launches `mcp_server/server.py` per investigation over MCP `stdio`, discovers tool schemas dynamically, and binds them to Gemini.
+- Runs a bounded tool-calling loop capped at **`MAX_TOOL_TURNS = 4`** to prevent infinite loops or runaway token spend.
+- Records every tool invocation and its arguments into `tools_used` for auditability before returning the final grounded draft.
+
+---
 
 ## 5. Failure Modes & Guardrails
 
-| Failure Case | Expected Behavior | HTTP Status |
-| :--- | :--- | :--- |
-| Invalid email, missing fields, or `body` outside 10–5000 chars | Reject at FastAPI/Pydantic boundary before DB or LLM runs | `422` |
-| Unknown `ticket_id` on `/investigate` | Return clean not-found error | `404` |
-| Transient LLM errors (`429`, `503`, `504`) | Retry up to 3 attempts with exponential backoff (`2s`, `4s`) | — |
-| LLM timeout (>15s), exhausted retries, or invalid JSON | Keep raw ticket (`status = 'failed'` on ingest), log stack trace | `503` |
-| Agent hits `MAX_TOOL_TURNS` without final text | Raise runtime error, log trace, return clean failure | `503` |
-| Low-similarity policy search (Phase 4) | Return no policy matches; agent avoids guessing rules and flags for human review | `200` |
-| PostgreSQL connection failure | Log error, return clean JSON error message | `503` |
+- **Crash-Safe Ingestion:** Emails are committed as `pending` before calling Gemini; LLM errors transition the row to `failed` and return `503` without dropping the raw payload.
+- **Read-Only Tool Boundary:** In v1.0, MCP tools perform strictly read-only queries (`SELECT`). The agent cannot modify orders, cancel shipments, or issue refunds directly.
+- **Spam Cost Guardrail:** `/investigate` exits early in Python when `category == "spam"`, skipping MCP subprocess startup and LLM calls.
+- **Hallucination & Scope Guardrail:** Policy queries must clear `MIN_POLICY_SIMILARITY = 0.65` in `pgvector` to suppress the ~0.57–0.59 e-commerce domain noise floor; out-of-policy queries return `found: false` instead of irrelevant chunks.
+- **Offline Testability:** Database table initialization (`init_db()`) runs inside FastAPI's `lifespan` rather than at module import time, allowing offline `pytest` runs with SQLite dependency overrides and no running Postgres instance.
+
+---
 
 ## 6. Folder Structure
 
 ```text
 support-triage/
+├── .github/
+│   └── workflows/
+│       └── ci.yml           # Automated offline pytest workflow
 ├── app/
-│   ├── __init__.py
-│   ├── schemas.py           # Pydantic request/response + LLM extraction schemas
-│   ├── database.py          # SQLAlchemy engine, session, Ticket, Order, PolicyChunk models
-│   ├── extractor.py         # Standalone structured LLM extraction (no FastAPI imports)
 │   ├── agent.py             # Async MCP tool-calling triage agent
-│   └── main.py              # FastAPI app (/health, /tickets/ingest, /tickets/{id}/investigate)
-├── mcp_server/
-│   ├── __init__.py
-│   └── server.py            # MCP v2 stdio server (order lookups + planned policy search)
-├── policies/                # (Phase 4) Store policy markdown files (returns, shipping, cancellations)
-├── scripts/
-│   ├── seed_orders.py       # Idempotent mock order seeder
-│   ├── test_mcp_client.py   # End-to-end MCP stdio handshake test
-│   └── index_policies.py    # (Phase 4) Chunk, embed, and upsert policies into pgvector
+│   ├── database.py          # SQLAlchemy models (Ticket, Order, PolicyChunk)
+│   ├── embeddings.py        # Gemini 768-dim L2-normalized embedding helper
+│   ├── extractor.py         # Standalone structured extraction
+│   ├── main.py              # FastAPI endpoints and lifespan DB init
+│   └── schemas.py           # Pydantic request/response/extraction models
 ├── evals/
-│   ├── dataset.json         # 12 labeled emails covering all 6 categories + edge cases
-│   ├── run_eval.py          # Phase 1 extraction eval runner
-│   ├── rag_dataset.json     # (Phase 4) Policy Q&A queries + expected source/section labels
-│   └── run_rag_eval.py      # (Phase 4) Retrieval Recall@3 + grounding eval runner
-├── .env.example
-├── .gitignore
+│   ├── dataset.json         # 12 labeled extraction test cases
+│   ├── rag_dataset.json     # 12 policy retrieval test cases (9 in-policy, 3 out-of-scope)
+│   ├── run_eval.py          # Extraction accuracy & schema eval
+│   └── run_rag_eval.py      # Retrieval Recall@3 & out-of-scope rejection eval
+├── mcp_server/
+│   └── server.py            # Read-only MCP v2 stdio server
+├── policies/                # Store policy Markdown docs (returns, cancellations, shipping)
+├── scripts/
+│   ├── index_policies.py    # Idempotent section chunking & pgvector indexing
+│   ├── seed_orders.py       # Idempotent mock order seeder
+│   └── test_mcp_client.py   # MCP stdio handshake verification
+├── tests/
+│   ├── conftest.py          # In-memory SQLite + FastAPI dependency override fixtures
+│   ├── test_api.py          # API contract & failure-mode tests
+│   └── test_mcp_tools.py    # MCP order lookup normalization & edge-case tests
 ├── DESIGN.md
-├── pyproject.toml
-└── docker-compose.yml       # Local PostgreSQL service (upgraded to pgvector in Phase 4)
+├── README.md
+├── docker-compose.yml
+└── pyproject.toml
 ```
 
-## 7. Evaluation Criteria
+---
 
-### Phase 1 — Extraction Eval (`evals/run_eval.py`)
-- **Dataset:** 12 labeled emails covering all 6 categories + edge cases.
-- **Pass Thresholds:**
-  - Schema validity: 100%
-  - Category accuracy: >= 85%
-  - `order_id` exact match (including `null`): >= 95%
-  - Latency target: < 3.0s *(baseline on Google AI Studio free tier: ~4.5s avg due to free-tier variance; 100% accuracy on completed calls)*.
+## 7. Testing & Evaluation Criteria
 
-### Phase 4 — Policy Retrieval Eval (`evals/run_rag_eval.py`)
-- **Dataset:** 10–15 realistic customer policy questions (return windows, opened electronics, restocking fees, damaged items, cancellation cutoffs, missing parcels, plus out-of-policy questions).
-- **Pass Thresholds:**
-  - **Recall@3:** >= 90% (expected policy section appears in top 3 chunks).
-  - **Negative / out-of-scope handling:** Out-of-policy queries stay below the similarity threshold instead of returning unrelated rules.
-  - **End-to-end grounding check:** Re-running Ticket #2 (Maya's headphones) cites the real return window and condition rules from `policies/returns.md` rather than inventing terms.
+### Automated Regression Suite (`pytest` + GitHub Actions CI)
+- Runs offline in under 1 second via `uv run pytest -v` (and automatically on pushes/PRs to `main` via `.github/workflows/ci.yml`).
+- Uses in-memory SQLite (`tickets`, `orders`) with `StaticPool` and monkeypatched Gemini calls.
+- **Verified Result:** `11/11` passing (`GET /health`, `GET /tickets`, `POST /tickets/ingest` `201`/`422`/`503` rollback, `POST /tickets/{id}/investigate` `200`/`404`/`503`/`spam` short-circuit, and MCP order normalization).
+
+### Phase 1: Structured Extraction Eval (`evals/run_eval.py`)
+- 12 labeled customer emails spanning all categories, missing order IDs, multi-issue phrasing, and spam edge cases.
+- Measures schema validity, category/urgency/sentiment alignment, and exact `order_id` extraction.
+
+### Phase 4: Policy Retrieval Eval (`evals/run_rag_eval.py`)
+- 9 in-policy queries covering all 7 Markdown policy sections plus 3 out-of-scope queries (student discounts, physical store, gift cards).
+- **Verified Results (`MIN_POLICY_SIMILARITY = 0.65`):**
+  - Recall@3 (in-policy): `9/9` (`100.0%`)
+  - Out-of-scope rejection: `3/3` (`100.0%`)
+
+---
+
+## 8. Roadmap (v1.1.0 — Phase 5: HITL Approvals)
+
+Planned on a dedicated feature branch (`feat/hitl-approvals`) following tests-first SDLC:
+- Add a `pending_actions` table (`pending` -> `approved` / `rejected` -> `executed`) so the agent can propose write actions (order cancellations, return authorizations) without directly mutating `orders`.
+- Expose `POST /actions/{action_id}/approve` and `POST /actions/{action_id}/reject` with strict guardrails preventing double-approval, unapproved execution, or state changes on rejected actions.
