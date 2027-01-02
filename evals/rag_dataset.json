@@ -1,0 +1,50 @@
+[
+  {
+    "query": "I bought a keyboard and never opened the box. How many days do I have to return it?",
+    "expected_section": "Standard Return Window"
+  },
+  {
+    "query": "Can I return unopened items for a full refund?",
+    "expected_section": "Standard Return Window"
+  },
+  {
+    "query": "The wireless headphones I opened do not fit comfortably. Is there a restocking fee?",
+    "expected_section": "Opened Electronics and Audio Gear"
+  },
+  {
+    "query": "I opened my new mouse and it arrived defective. Will I be charged a restocking fee?",
+    "expected_section": "Opened Electronics and Audio Gear"
+  },
+  {
+    "query": "Who pays for return shipping if I changed my mind, and how long does a refund take?",
+    "expected_section": "Return Shipping and Refund Timing"
+  },
+  {
+    "query": "My order still says processing. Can I cancel it before it ships?",
+    "expected_section": "Cancelling Processing Orders"
+  },
+  {
+    "query": "My order already has a tracking number and says shipped. Can you cancel it now?",
+    "expected_section": "Shipped and Delivered Orders"
+  },
+  {
+    "query": "How many business days does it take to process and dispatch a standard order?",
+    "expected_section": "Processing and Dispatch Times"
+  },
+  {
+    "query": "Tracking says my parcel was delivered today, but nothing is at my door.",
+    "expected_section": "Missing or Delayed Packages"
+  },
+  {
+    "query": "Do you offer student discounts or loyalty points?",
+    "expected_section": null
+  },
+  {
+    "query": "Do you have a physical retail store I can visit in person?",
+    "expected_section": null
+  },
+  {
+    "query": "Do you sell gift cards or offer gift wrapping?",
+    "expected_section": null
+  }
+]

@@ -5,6 +5,8 @@ from dotenv import load_dotenv
 from sqlalchemy import DateTime, Integer, JSON, String, Text, create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
+from pgvector.sqlalchemy import Vector
+
 load_dotenv()
 
 DATABASE_URL = os.getenv("DATABASE_URL")
@@ -47,6 +49,20 @@ class Order(Base):
     status: Mapped[str] = mapped_column(String(30), nullable=False)
     amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
     tracking_number: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+class PolicyChunk(Base):
+    __tablename__ = "policy_chunks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source_file: Mapped[str] = mapped_column(String(100), nullable=False)
+    section_title: Mapped[str] = mapped_column(String(200), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding: Mapped[list[float]] = mapped_column(Vector(768), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

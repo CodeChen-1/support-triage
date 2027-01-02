@@ -5,7 +5,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mcp.server.mcpserver import MCPServer
 
-from app.database import Order, SessionLocal
+from app.database import Order, PolicyChunk, SessionLocal
+from app.embeddings import embed_text
 
 mcp = MCPServer("support-triage-orders")
 
@@ -54,6 +55,47 @@ def get_customer_orders(email: str) -> dict:
     finally:
         db.close()
 
+MIN_POLICY_SIMILARITY = 0.65
+
+
+@mcp.tool()
+def search_policies(query: str, top_k: int = 3) -> dict:
+    """Search store policies (returns, refunds, cancellations, shipping) relevant to a customer question."""
+    limit = max(1, min(top_k, 5))
+    query_embedding = embed_text(query.strip(), task_type="RETRIEVAL_QUERY")
+    db = SessionLocal()
+    try:
+        distance_col = PolicyChunk.embedding.cosine_distance(query_embedding).label(
+            "distance"
+        )
+        rows = (
+            db.query(PolicyChunk, distance_col)
+            .order_by(distance_col)
+            .limit(limit)
+            .all()
+        )
+        matches = []
+        for chunk, distance in rows:
+            similarity = round(1.0 - float(distance), 4)
+            if similarity >= MIN_POLICY_SIMILARITY:
+                matches.append(
+                    {
+                        "source_file": chunk.source_file,
+                        "section_title": chunk.section_title,
+                        "content": chunk.content,
+                        "similarity": similarity,
+                    }
+                )
+        if not matches:
+            return {
+                "found": False,
+                "query": query,
+                "matches": [],
+                "message": "No relevant store policy found.",
+            }
+        return {"found": True, "query": query, "matches": matches}
+    finally:
+        db.close()
 
 if __name__ == "__main__":
     mcp.run()

@@ -20,13 +20,15 @@ RETRYABLE_STATUS_CODES = {429, 503, 504}
 SERVER_PATH = Path(__file__).resolve().parent.parent / "mcp_server" / "server.py"
 
 AGENT_SYSTEM_PROMPT = """You are a customer support agent for an e-commerce store.
-Investigate the customer's ticket using the available order lookup tools, then write a concise, helpful reply.
+Investigate the customer's ticket using the available order and policy tools, then write a concise, helpful reply.
 
 Rules:
 - If an order_id is mentioned, call get_order_by_id first.
 - If no order_id is mentioned and the ticket is about an order, refund, or shipping, call get_customer_orders using the sender's email.
-- If the ticket is spam or a general pre-purchase enquiry with no order involved, do not call any tools.
-- Never invent order statuses, prices, or tracking numbers. Only state facts returned by tools.
+- If the ticket asks about returns, refunds, restocking fees, cancellations, or shipping/missing-package rules, call search_policies before answering.
+- If the ticket is spam, do not call any tools.
+- Never invent order statuses, prices, tracking numbers, return windows, fees, or shipping labels. Only state facts returned by tools.
+- If search_policies returns no relevant policy, do not guess the rule; let the customer know a support specialist will confirm.
 - Keep the final reply polite, concise, and ready to send to the customer."""
 
 genai_client = genai.Client(
