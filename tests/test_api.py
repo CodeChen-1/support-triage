@@ -125,3 +125,66 @@ def test_investigate_agent_failure_returns_503(client, db_session, monkeypatch):
 
     response = client.post(f"/tickets/{ticket.id}/investigate")
     assert response.status_code == 503
+
+def test_investigate_skips_llm_for_spam(client, db_session, monkeypatch):
+    ticket = Ticket(
+        status="triaged",
+        sender="promo@spam-deals.biz",
+        subject="Win a free laptop now",
+        body="Click here to claim your free prize today only.",
+        category="spam",
+        urgency="low",
+        sentiment="neutral",
+        order_id=None,
+        summary="Promotional spam email.",
+    )
+    db_session.add(ticket)
+    db_session.commit()
+    db_session.refresh(ticket)
+
+    async def fail_if_called(*args, **kwargs):
+        raise AssertionError("investigate_ticket should not be called for spam")
+
+    monkeypatch.setattr(main_module, "investigate_ticket", fail_if_called)
+
+    response = client.post(f"/tickets/{ticket.id}/investigate")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["suggested_reply"] is None
+    assert data["tools_used"] == []
+
+
+def test_list_tickets_newest_first(client, db_session):
+    first = Ticket(
+        status="triaged",
+        sender="alex99@gmail.com",
+        subject="First ticket",
+        body="Checking on order ORD-8841.",
+        category="shipping",
+        urgency="high",
+        sentiment="negative",
+        order_id="ORD-8841",
+        summary="First order check.",
+    )
+    second = Ticket(
+        status="triaged",
+        sender="maya.lin@example.com",
+        subject="Second ticket",
+        body="Can I return my wireless headphones?",
+        category="refund",
+        urgency="medium",
+        sentiment="neutral",
+        order_id=None,
+        summary="Second return request.",
+    )
+    db_session.add_all([first, second])
+    db_session.commit()
+
+    response = client.get("/tickets")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert len(data) == 2
+    assert data[0]["summary"] == "Second return request."
+    assert data[1]["summary"] == "First order check."

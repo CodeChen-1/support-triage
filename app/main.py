@@ -80,7 +80,14 @@ async def investigate_saved_ticket(ticket_id: int, db: Session = Depends(get_db)
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Ticket {ticket_id} not found",
         )
-
+    
+    if ticket.category == "spam":
+        ticket.suggested_reply = None
+        ticket.tools_used = []
+        db.commit()
+        db.refresh(ticket)
+        return ticket
+    
     try:
         result = await investigate_ticket(
             sender=ticket.sender,
@@ -101,3 +108,11 @@ async def investigate_saved_ticket(ticket_id: int, db: Session = Depends(get_db)
     db.refresh(ticket)
 
     return ticket
+
+@app.get("/tickets", response_model=list[TicketResponse])
+def list_tickets(db: Session = Depends(get_db)):
+    return (
+        db.query(Ticket)
+        .order_by(Ticket.created_at.desc(), Ticket.id.desc())
+        .all()
+    )
